@@ -220,16 +220,20 @@ async def _daily_history(ins_code, count=20):
     except TSETMCError:
         return await _legacy_daily_history(ins_code, count)
     if not rows:
-        # Some instruments only respond to the single-day endpoint.
+        # Some instruments only respond to the single-day endpoint. If this
+        # endpoint also fails, still attempt the legacy history source.
         today = datetime.now().strftime("%Y%m%d")
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-            payload = await get_json(
-                client,
-                f"ClosingPrice/GetClosingPriceDaily/{ins_code}/{today}",
-            )
-        one = _unwrap(payload, "closingPriceDaily")
-        if isinstance(one, dict):
-            rows = [one]
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+                payload = await get_json(
+                    client,
+                    f"ClosingPrice/GetClosingPriceDaily/{ins_code}/{today}",
+                )
+            one = _unwrap(payload, "closingPriceDaily")
+            if isinstance(one, dict):
+                rows = [one]
+        except TSETMCError:
+            rows = []
     rows = [r for r in rows if isinstance(r, dict)]
     if not rows:
         return await _legacy_daily_history(ins_code, count)
