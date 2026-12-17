@@ -153,7 +153,7 @@ async def lookup(symbol):
     except TSETMCError:
         return await _legacy_lookup(symbol)
     if not rows:
-        raise TSETMCError(f"نماد {symbol} در پاسخ جست‌وجوی TSETMC پیدا نشد")
+        return await _legacy_lookup(symbol)
 
     match = next(
         (
@@ -167,7 +167,7 @@ async def lookup(symbol):
         None,
     )
     if match is None:
-        raise TSETMCError(f"نتیجه دقیق برای نماد {symbol} پیدا نشد")
+        return await _legacy_lookup(symbol)
 
     code = match.get("insCode") or match.get("instrumentCode")
     if not code:
@@ -231,6 +231,8 @@ async def _daily_history(ins_code, count=20):
         if isinstance(one, dict):
             rows = [one]
     rows = [r for r in rows if isinstance(r, dict)]
+    if not rows:
+        return await _legacy_daily_history(ins_code, count)
     rows.sort(key=lambda r: int(r.get("dEven") or 0))
     return rows[-count:]
 
