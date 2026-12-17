@@ -1,6 +1,7 @@
 import asyncio
 import os
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import httpx
 
@@ -54,6 +55,72 @@ async def get_json(client, path, *, params=None):
     raise TSETMCError("; ".join(errors[-6:]))
 
 
+async def _legacy_text(url, *, params=None):
+    """Legacy TSETMC text/CSV transport used only when the JSON CDN fails."""
+    errors = []
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        try:
+            response = await client.get(url, params=params, headers=HEADERS)
+            response.raise_for_status()
+            body = response.text.strip()
+            if not body or "<html" in body[:300].lower():
+                raise ValueError("legacy endpoint returned empty/HTML content")
+            return body
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+    raise TSETMCError("مسیر جایگزین TSETMC ناموفق بود: " + "; ".join(errors))
+
+
+async def _legacy_lookup(symbol):
+    body = await _legacy_text(
+        "http://old.tsetmc.com/tsev2/data/search.aspx",
+        params={"skey": symbol},
+    )
+    for raw in body.replace("\\r", "").split(";"):
+        fields = [part.strip() for part in raw.split(",")]
+        if len(fields) < 3:
+            continue
+        short_name, long_name, ins_code = fields[:3]
+        if _normalize_symbol(short_name) == _normalize_symbol(symbol) and ins_code.isdigit():
+            return {
+                "insCode": ins_code,
+                "name": long_name or short_name or symbol,
+                "flow": None,
+                "raw": {"lVal18AFC": short_name, "lVal30": long_name},
+                "legacy": True,
+            }
+    raise TSETMCError(f"نماد {symbol} در جست‌وجوی جایگزین TSETMC پیدا نشد")
+
+
+async def _legacy_daily_history(ins_code, count):
+    body = await _legacy_text(
+        "https://members.tsetmc.com/tsev2/chart/data/Financial.aspx",
+        params={"i": ins_code, "t": "ph", "a": 0},
+    )
+    rows = []
+    for raw in body.replace("\\r", "").split(";"):
+        fields = [part.strip() for part in raw.split(",")]
+        if len(fields) < 7:
+            continue
+        try:
+            rows.append({
+                "dEven": int(fields[0]),
+                "priceMax": float(fields[1]) if fields[1] else None,
+                "priceMin": float(fields[2]) if fields[2] else None,
+                "priceFirst": float(fields[3]) if fields[3] else None,
+                "pDrCotVal": float(fields[4]) if fields[4] else None,
+                "qTotTran5J": float(fields[5]) if fields[5] else None,
+                "pClosing": float(fields[6]) if fields[6] else None,
+                "source": "TSETMC legacy chart",
+            })
+        except (TypeError, ValueError):
+            continue
+    rows.sort(key=lambda row: row["dEven"])
+    if not rows:
+        raise TSETMCError("تاریخچه در مسیر جایگزین TSETMC خالی بود")
+    return rows[-count:]
+
+
 def _unwrap(payload, *keys):
     if isinstance(payload, list):
         return payload
@@ -83,10 +150,12 @@ def _rows_from_search(payload):
 
 async def lookup(symbol):
     symbol = _normalize_symbol(symbol)
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-        payload = await get_json(client, f"Instrument/GetInstrumentSearch/{symbol}")
-
-    rows = _rows_from_search(payload)
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            payload = await get_json(client, f"Instrument/GetInstrumentSearch/{symbol}")
+        rows = _rows_from_search(payload)
+    except TSETMCError:
+        return await _legacy_lookup(symbol)
     if not rows:
         raise TSETMCError(f"نماد {symbol} در پاسخ جست‌وجوی TSETMC پیدا نشد")
 
@@ -145,12 +214,15 @@ def _number(row, *keys):
 
 
 async def _daily_history(ins_code, count=20):
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-        payload = await get_json(
-            client,
-            f"ClosingPrice/GetClosingPriceDailyList/{ins_code}/{count}",
-        )
-    rows = _daily_rows(payload)
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            payload = await get_json(
+                client,
+                f"ClosingPrice/GetClosingPriceDailyList/{ins_code}/{count}",
+            )
+        rows = _daily_rows(payload)
+    except TSETMCError:
+        return await _legacy_daily_history(ins_code, count)
     if not rows:
         # Some instruments only respond to the single-day endpoint.
         today = datetime.now().strftime("%Y%m%d")
