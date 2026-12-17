@@ -224,11 +224,16 @@ async def get_symbol_data(symbol):
     try:
         instrument = await lookup(symbol)
         # 21 rows: latest session for current price + 20 completed sessions for levels.
-        rows, client_type, info = await asyncio.gather(
+        rows, client_type_result, info_result = await asyncio.gather(
             _daily_history(instrument["insCode"], 21),
             _client_type(instrument["insCode"]),
             _instrument_info(instrument["insCode"]),
+            return_exceptions=True,
         )
+        if isinstance(rows, Exception):
+            raise TSETMCError(f"دریافت تاریخچه قیمت ناموفق بود: {rows}") from rows
+        client_type = client_type_result if isinstance(client_type_result, dict) else {}
+        info = info_result if isinstance(info_result, dict) else {}
         if len(rows) < 2:
             raise TSETMCError("برای محاسبه سطوح تکنیکال، تاریخچه کافی دریافت نشد")
 
@@ -273,13 +278,15 @@ async def get_symbol_data(symbol):
             "resistance_20": int(resistance) if resistance else None,
             "technical": technical,
             "money_flow_toman": _money_flow(client_type),
-            "shares_outstanding": _share_count(info),
+            "shares_outstanding": _share_count(info) or int(_number(instrument.get("raw", {}), "zTitad") or 0) or None,
             "tal_available": bool(tal),
             "tal_insCode": tal.get("insCode") if tal else None,
             "source": "TSETMC",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "daily_rows": len(rows),
             "level_candles": len(history),
+            "money_flow_available": bool(client_type),
+            "instrument_info_available": bool(info),
         }
         save_cached(symbol, data)
         return {**data, "stale": False}
