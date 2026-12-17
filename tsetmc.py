@@ -1,16 +1,12 @@
 import asyncio
 import os
 from datetime import datetime, timezone
-from urllib.parse import quote
 
 import httpx
 
 from storage import get_cached, save_cached
 
-BASES = [
-    "https://cdn.tsetmc.com/api/",
-    "https://www.tsetmc.com/api/",
-]
+BASES = ["https://cdn.tsetmc.com/api/"]
 TIMEOUT = float(os.getenv("TSETMC_TIMEOUT", "12"))
 RETRIES = max(0, int(os.getenv("TSETMC_RETRIES", "2")))
 HEADERS = {
