@@ -384,7 +384,7 @@ def _market_item(item):
     )
     code = instrument.get("insCode") or item.get("insCode")
     flow = instrument.get("flow", item.get("flow"))
-    price = _number(quote, "pClosing", "pc", "price")
+    price = _number(quote, "pDrCotVal", "pl", "pClosing", "pc", "price")
     change = _number(quote, "priceChange", "change")
     yesterday = _number(quote, "priceYesterday", "py")
     if change is None and price and yesterday:
@@ -464,7 +464,7 @@ async def scan_market(limit_per_market=100):
                     return {
                         "symbol": row["symbol"],
                         "price": data.get("price"),
-                        "change_pct": data.get("change_pct"),
+                        "change_pct": row.get("change_pct"),
                         "money_flow_toman": money,
                         "technical": data.get("technical"),
                         "support_20": data.get("support_20"),
