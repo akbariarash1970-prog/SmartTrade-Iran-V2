@@ -8,6 +8,7 @@ from telegram.ext import Application, CommandHandler
 
 from storage import add_symbol, get_portfolio, remove_symbol
 from tsetmc import TSETMCError, get_symbol_data, scan_market
+from tsetmc_diagnostics import diagnose_tsetmc
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -56,6 +57,12 @@ async def status(update, context):
             "منبع اصلی: TSETMC CDN\n"
             "اسکن بازار: فقط با فرمان دستی"
         )
+
+
+async def tsetmc_test(update, context):
+    if not await guard(update):
+        return
+    await update.message.reply_text(await diagnose_tsetmc())
 
 
 async def add(update, context):
@@ -191,6 +198,7 @@ def main():
     handlers = [
         ("start", start),
         ("status", status),
+        ("tsetmc_test", tsetmc_test),
         ("add", add),
         ("remove", remove),
         ("portfolio", portfolio),
