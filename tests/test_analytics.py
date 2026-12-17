@@ -1,6 +1,6 @@
 import unittest
 
-from tsetmc import _money_flow, _share_count, _number
+from tsetmc import _market_item, _money_flow, _share_count, _number
 
 
 class AnalyticsTests(unittest.TestCase):
@@ -24,6 +24,19 @@ class AnalyticsTests(unittest.TestCase):
 
     def test_number_ignores_invalid_values(self):
         self.assertEqual(_number({"a": "x", "b": "12.5"}, "a", "b"), 12.5)
+
+    def test_market_watch_flat_row(self):
+        row = {
+            "insCode": "123",
+            "lVal18AFC": "فولاد",
+            "flow": 1,
+            "pClosing": 980,
+            "priceYesterday": 1000,
+        }
+        parsed = _market_item(row)
+        self.assertEqual(parsed["symbol"], "فولاد")
+        self.assertEqual(parsed["flow"], 1)
+        self.assertAlmostEqual(parsed["change_pct"], -2.0)
 
 
 if __name__ == "__main__":
