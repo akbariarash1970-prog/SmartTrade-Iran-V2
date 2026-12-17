@@ -1,53 +1,208 @@
-import logging, os
+import logging
+import os
 from datetime import datetime
+
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
-from storage import add_symbol,get_portfolio,remove_symbol
-from tsetmc import TSETMCError,get_symbol_data
-load_dotenv();logging.basicConfig(level=logging.INFO);log=logging.getLogger('smarttrade')
-def authorized(u):
- ids={x.strip() for x in os.getenv('AUTHORIZED_USER_IDS','').split(',') if x.strip()};return bool(u.effective_user and str(u.effective_user.id) in ids)
-async def guard(u):
- if not authorized(u):
-  if u.message:await u.message.reply_text('دسترسی مجاز نیست.')
-  return False
- return True
-async def start(u,c):
- if await guard(u):await u.message.reply_text('SmartTrade Iran V2\n/status وضعیت\n/add نماد افزودن\n/remove نماد حذف\n/portfolio پرتفوی\n/symbol نماد بررسی\n/scan اسکن دستی')
-async def status(u,c):
- if await guard(u):await u.message.reply_text(f'ربات فعال\nزمان سرور: {datetime.now().astimezone().isoformat(timespec="seconds")}\nنمادهای پرتفوی: {len(get_portfolio())}\nگزارش خودکار: خاموش')
-async def add(u,c):
- if not await guard(u):return
- if not c.args:await u.message.reply_text('روش: /add فولاد');return
- await u.message.reply_text('اضافه شد: '+'، '.join(add_symbol(c.args[0])))
-async def remove(u,c):
- if not await guard(u):return
- if not c.args:await u.message.reply_text('روش: /remove فولاد');return
- a=remove_symbol(c.args[0]);await u.message.reply_text('حذف شد.\n'+('، '.join(a) if a else 'پرتفوی خالی است.'))
-async def report(s):
- try:
-  d=await get_symbol_data(s);p=f"{d['price']:,}" if d.get('price') else 'ناموجود';state='کش‌شده؛ آخرین دریافت موفق' if d.get('stale') else 'دریافت تازه از TSETMC';out=[f'نماد: {s}',f'قیمت پایانی: {p}',f'وضعیت داده: {state}',f"زمان دریافت: {d.get('fetched_at','-')}"]
-  if d.get('stale'):out.append('خطای اتصال: '+str(d.get('error',''))[:250])
-  if d.get('insCode'):out.append(f"صفحه نماد: https://www.tsetmc.com/InstInfo/{d['insCode']}")
-  return '\n'.join(out)
- except TSETMCError as e:return f'نماد {s}: دریافت ناموفق\n{str(e)[:450]}'
-async def symbol(u,c):
- if not await guard(u):return
- if not c.args:await u.message.reply_text('روش: /symbol فولاد');return
- await u.message.reply_text(await report(c.args[0].strip()))
-async def portfolio(u,c):
- if not await guard(u):return
- a=get_portfolio()
- if not a:await u.message.reply_text('پرتفوی خالی است. /add فولاد');return
- reports=[await report(s) for s in a];await u.message.reply_text('گزارش پرتفوی\n\n'+'\n\n'.join(reports))
-async def scan(u,c):
- if await guard(u):await u.message.reply_text('اسکن دستی ثبت شد؛ تا زمان تأیید منبع زنده و نگاشت مستقل بورس، فرابورس و بازار پایه، سیگنال ساختگی تولید نمی‌شود.')
+from telegram.ext import Application, CommandHandler
+
+from storage import add_symbol, get_portfolio, remove_symbol
+from tsetmc import TSETMCError, get_symbol_data, scan_market
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("smarttrade")
+
+
+def authorized(update):
+    ids = {
+        value.strip()
+        for value in os.getenv("AUTHORIZED_USER_IDS", "").split(",")
+        if value.strip()
+    }
+    return bool(
+        update.effective_user
+        and str(update.effective_user.id) in ids
+    )
+
+
+async def guard(update):
+    if not authorized(update):
+        if update.message:
+            await update.message.reply_text("دسترسی مجاز نیست.")
+        return False
+    return True
+
+
+async def start(update, context):
+    if await guard(update):
+        await update.message.reply_text(
+            "SmartTrade Iran V2\n"
+            "/status وضعیت ربات\n"
+            "/add نماد افزودن به پرتفوی\n"
+            "/remove نماد حذف از پرتفوی\n"
+            "/portfolio گزارش پرتفوی\n"
+            "/symbol نماد تحلیل نماد\n"
+            "/scan اسکن دستی بازار"
+        )
+
+
+async def status(update, context):
+    if await guard(update):
+        await update.message.reply_text(
+            "ربات فعال است\n"
+            f"زمان سرور: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
+            "گزارش خودکار: خاموش\n"
+            "منبع اصلی: TSETMC CDN\n"
+            "اسکن بازار: فقط با فرمان دستی"
+        )
+
+
+async def add(update, context):
+    if not await guard(update):
+        return
+    if not context.args:
+        await update.message.reply_text("روش استفاده: /add فولاد")
+        return
+    symbols = add_symbol(context.args[0])
+    await update.message.reply_text("به پرتفوی اضافه شد: " + "، ".join(symbols))
+
+
+async def remove(update, context):
+    if not await guard(update):
+        return
+    if not context.args:
+        await update.message.reply_text("روش استفاده: /remove فولاد")
+        return
+    symbols = remove_symbol(context.args[0])
+    await update.message.reply_text(
+        "نماد حذف شد.\n" + ("، ".join(symbols) if symbols else "پرتفوی خالی است.")
+    )
+
+
+def format_toman(value):
+    if value is None:
+        return "ناموجود"
+    sign = "ورود" if value > 0 else "خروج" if value < 0 else "خنثی"
+    return f"{sign} {abs(int(value)):,} تومان"
+
+
+async def report(symbol):
+    try:
+        data = await get_symbol_data(symbol)
+        lines = [
+            f"نماد: {symbol}",
+            f"قیمت پایانی: {data['price']:,}",
+            f"تغییر روز: {data.get('change_pct'):.2f}٪" if data.get("change_pct") is not None else "تغییر روز: ناموجود",
+            f"حمایت ۲۰ روزه: {data['support_20']:,}" if data.get("support_20") else "حمایت ۲۰ روزه: ناموجود",
+            f"مقاومت ۲۰ روزه: {data['resistance_20']:,}" if data.get("resistance_20") else "مقاومت ۲۰ روزه: ناموجود",
+            f"وضعیت تکنیکال: {data.get('technical', 'نامشخص')}",
+            f"جریان پول حقیقی: {format_toman(data.get('money_flow_toman'))}",
+            f"کل سهام منتشرشده: {data['shares_outstanding']:,}" if data.get("shares_outstanding") else "کل سهام منتشرشده: ناموجود در پاسخ منبع",
+            f"TAL: {'قابل شناسایی در TSETMC' if data.get('tal_available') else 'نماد TAL پیدا نشد'}",
+            "وضعیت داده: " + ("کش‌شده؛ آخرین دریافت موفق" if data.get("stale") else "دریافت تازه از TSETMC"),
+            f"زمان دریافت: {data.get('fetched_at', '-')}",
+        ]
+        if data.get("stale"):
+            lines.append("خطای دریافت جدید: " + str(data.get("error", ""))[:180])
+        if data.get("insCode"):
+            lines.append(f"صفحه نماد: https://www.tsetmc.com/InstInfo/{data['insCode']}")
+        return "\n".join(lines)
+    except TSETMCError as exc:
+        return f"نماد {symbol}: دریافت ناموفق\n{str(exc)[:400]}"
+
+
+async def symbol(update, context):
+    if not await guard(update):
+        return
+    if not context.args:
+        await update.message.reply_text("روش استفاده: /symbol فولاد")
+        return
+    await update.message.reply_text(await report(context.args[0].strip()))
+
+
+async def portfolio(update, context):
+    if not await guard(update):
+        return
+    symbols = get_portfolio()
+    if not symbols:
+        await update.message.reply_text("پرتفوی خالی است. برای افزودن: /add فولاد")
+        return
+    reports = [await report(item) for item in symbols]
+    # Telegram message size limit is 4096 characters.
+    message = "گزارش پرتفوی\n\n" + "\n\n".join(reports)
+    for start in range(0, len(message), 3900):
+        await update.message.reply_text(message[start:start + 3900])
+
+
+async def scan(update, context):
+    if not await guard(update):
+        return
+    await update.message.reply_text(
+        "اسکن دستی آغاز شد. سه بخش بورس، فرابورس و بازار پایه جداگانه بررسی می‌شوند؛ "
+        "ممکن است دریافت داده کمی زمان ببرد."
+    )
+    try:
+        results = await scan_market(limit_per_market=100)
+        sections = ["گزارش اسکن دستی بازار"]
+        for market_name in ("بورس", "فرابورس", "بازار پایه"):
+            result = results.get(market_name, {})
+            sections.append(
+                f"\n{market_name}: بررسی {result.get('checked', 0)} نماد؛ "
+                f"نامزد منفی {result.get('negative_candidates', 0)}"
+            )
+            if result.get("warning"):
+                sections.append(result["warning"])
+            signals = result.get("signals", [])
+            if not signals:
+                sections.append("نماد واجد همه شروط پیدا نشد.")
+                continue
+            for item in signals[:25]:
+                money = f"{int(item['money_flow_toman']):,} تومان"
+                price = f"{int(item['price']):,}" if item.get("price") else "ناموجود"
+                change = f"{item['change_pct']:.2f}٪" if item.get("change_pct") is not None else "-"
+                sections.append(
+                    f"• {item['symbol']} | قیمت {price} | تغییر {change} | "
+                    f"پول حقیقی {money} | {item['technical']}"
+                )
+        message = "\n".join(sections)
+        for start in range(0, len(message), 3900):
+            await update.message.reply_text(message[start:start + 3900])
+    except TSETMCError as exc:
+        await update.message.reply_text(
+            "اسکن بازار ناموفق بود؛ داده ناقص به سیگنال تبدیل نشد.\n"
+            + str(exc)[:500]
+        )
+    except Exception:
+        log.exception("Market scan failed")
+        await update.message.reply_text("اسکن با خطای داخلی روبه‌رو شد؛ جزئیات در گزارش اجرای میزبان ثبت شد.")
+
+
 def main():
- token=os.getenv('BOT_TOKEN','').strip()
- if not token:raise RuntimeError('BOT_TOKEN تنظیم نشده است')
- if not os.getenv('AUTHORIZED_USER_IDS','').strip():raise RuntimeError('AUTHORIZED_USER_IDS تنظیم نشده؛ اجرای بدون محدودیت مالک مجاز نیست')
- app=Application.builder().token(token).build()
- for n,f in [('start',start),('status',status),('add',add),('remove',remove),('portfolio',portfolio),('symbol',symbol),('scan',scan)]:app.add_handler(CommandHandler(n,f))
- log.info('SmartTrade Iran V2 starting; automatic reports disabled');app.run_polling(allowed_updates=Update.ALL_TYPES)
-if __name__=='__main__':main()
+    token = os.getenv("BOT_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("BOT_TOKEN تنظیم نشده است")
+    if not os.getenv("AUTHORIZED_USER_IDS", "").strip():
+        raise RuntimeError(
+            "AUTHORIZED_USER_IDS تنظیم نشده؛ اجرای بدون محدودیت مالک مجاز نیست"
+        )
+
+    app = Application.builder().token(token).build()
+    handlers = [
+        ("start", start),
+        ("status", status),
+        ("add", add),
+        ("remove", remove),
+        ("portfolio", portfolio),
+        ("symbol", symbol),
+        ("scan", scan),
+    ]
+    for command, handler in handlers:
+        app.add_handler(CommandHandler(command, handler))
+
+    log.info("SmartTrade Iran V2 starting; automatic reports disabled")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
