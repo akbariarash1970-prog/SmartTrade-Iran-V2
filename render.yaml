@@ -1,0 +1,16 @@
+services:
+  - type: worker
+    name: smarttrade-iran-v2
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    autoDeploy: true
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: AUTHORIZED_USER_IDS
+        sync: false
+      - key: DATA_DIR
+        value: /tmp/smarttrade-data
