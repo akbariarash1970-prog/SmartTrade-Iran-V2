@@ -223,32 +223,37 @@ async def _tal_available(symbol, base_flow=None):
 async def get_symbol_data(symbol):
     try:
         instrument = await lookup(symbol)
+        # 21 rows: latest session for current price + 20 completed sessions for levels.
         rows, client_type, info = await asyncio.gather(
-            _daily_history(instrument["insCode"], 20),
+            _daily_history(instrument["insCode"], 21),
             _client_type(instrument["insCode"]),
             _instrument_info(instrument["insCode"]),
         )
-        if not rows:
-            raise TSETMCError("تاریخچه قیمت روزانه خالی است")
+        if len(rows) < 2:
+            raise TSETMCError("برای محاسبه سطوح تکنیکال، تاریخچه کافی دریافت نشد")
 
         last = _latest_daily_row(rows)
+        history = [row for row in rows if row is not last][-20:]
+        if len(history) < 5:
+            raise TSETMCError("کمتر از ۵ کندل معتبر برای محاسبه حمایت و مقاومت وجود دارد")
+
         price = _number(last, "pClosing", "priceYesterday", "priceFirst")
         if not price or price <= 0:
             raise TSETMCError("قیمت پایانی معتبر در پاسخ TSETMC وجود ندارد")
 
-        lows = [_number(row, "priceMin", "pClosing") for row in rows]
-        highs = [_number(row, "priceMax", "pClosing") for row in rows]
-        lows = [v for v in lows if v and v > 0]
-        highs = [v for v in highs if v and v > 0]
-        support = min(lows) if len(rows) >= 5 and lows else None
-        resistance = max(highs) if len(rows) >= 5 and highs else None
+        lows = [_number(row, "priceMin", "pClosing") for row in history]
+        highs = [_number(row, "priceMax", "pClosing") for row in history]
+        lows = [value for value in lows if value and value > 0]
+        highs = [value for value in highs if value and value > 0]
+        support = min(lows) if lows else None
+        resistance = max(highs) if highs else None
         previous = _number(last, "priceYesterday")
         change_pct = ((price / previous) - 1) * 100 if previous else None
 
-        if support and price <= support * 1.03:
-            technical = "نزدیک حمایت"
-        elif resistance and price > resistance:
+        if resistance and price > resistance:
             technical = "شکست مقاومت"
+        elif support and price <= support * 1.03:
+            technical = "نزدیک حمایت"
         elif support and price > support and previous and price < previous:
             technical = "پولبک/اصلاح بالای حمایت"
         elif support and price > support:
@@ -274,6 +279,7 @@ async def get_symbol_data(symbol):
             "source": "TSETMC",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "daily_rows": len(rows),
+            "level_candles": len(history),
         }
         save_cached(symbol, data)
         return {**data, "stale": False}
@@ -285,7 +291,6 @@ async def get_symbol_data(symbol):
         if isinstance(exc, TSETMCError):
             raise
         raise TSETMCError(str(exc)) from exc
-
 
 def _market_rows(payload):
     rows = _unwrap(payload, "marketwatch", "marketWatch", "marketWatchData")
