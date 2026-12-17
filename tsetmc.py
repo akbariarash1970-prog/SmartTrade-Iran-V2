@@ -380,7 +380,7 @@ def _market_item(item):
     instrument = item.get("instrument") if isinstance(item.get("instrument"), dict) else item
     quote = item.get("closingPriceInfo") if isinstance(item.get("closingPriceInfo"), dict) else item
     symbol = _normalize_symbol(
-        instrument.get("lVal18AFC") or instrument.get("symbol") or item.get("lVal18AFC")
+        instrument.get("lVal18AFC") or instrument.get("lva") or instrument.get("symbol") or item.get("lVal18AFC") or item.get("lva")
     )
     code = instrument.get("insCode") or item.get("insCode")
     flow = instrument.get("flow", item.get("flow"))
