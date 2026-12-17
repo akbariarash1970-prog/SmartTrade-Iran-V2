@@ -13,29 +13,40 @@ BASES = [
 TIMEOUT = float(os.getenv("TSETMC_TIMEOUT", "12"))
 RETRIES = max(0, int(os.getenv("TSETMC_RETRIES", "2")))
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; SmartTradeIran/2.0)",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    ),
     "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Origin": "https://www.tsetmc.com",
     "Referer": "https://www.tsetmc.com/",
 }
+MARKETS = {"بورس": 1, "فرابورس": 2, "بازار پایه": 4}
 
 
 class TSETMCError(RuntimeError):
     pass
 
 
-async def get_json(client, path):
+async def get_json(client, path, *, params=None):
     errors = []
     for base in BASES:
         for attempt in range(RETRIES + 1):
             try:
                 response = await client.get(
                     base + path.lstrip("/"),
+                    params=params,
                     headers=HEADERS,
                 )
                 response.raise_for_status()
                 if not response.content:
                     raise ValueError("empty response")
-                return response.json()
+                try:
+                    return response.json()
+                except ValueError as exc:
+                    preview = response.text[:100].replace("\n", " ")
+                    raise ValueError(f"non-JSON response: {preview}") from exc
             except (httpx.HTTPError, ValueError) as exc:
                 errors.append(f"{base}: {type(exc).__name__}: {exc}")
                 if attempt < RETRIES:
@@ -43,39 +54,42 @@ async def get_json(client, path):
     raise TSETMCError("; ".join(errors[-6:]))
 
 
-def _rows_from_search(payload):
+def _unwrap(payload, *keys):
     if isinstance(payload, list):
         return payload
-    if not isinstance(payload, dict):
-        return []
-    for key in ("instrumentSearch", "instrumentSearchList", "instrument"):
-        value = payload.get(key)
-        if isinstance(value, list):
-            return value
-        if isinstance(value, dict):
-            for nested in ("instrumentSearch", "instrumentSearchList", "rows"):
-                if isinstance(value.get(nested), list):
-                    return value[nested]
+    if isinstance(payload, dict):
+        for key in keys:
+            value = payload.get(key)
+            if value is not None:
+                return value
     return []
 
 
 def _normalize_symbol(value):
-    return str(value or "").replace("\u064a", "\u06cc").replace("\u0643", "\u06a9").strip()
+    return (
+        str(value or "")
+        .replace("\u064a", "\u06cc")
+        .replace("\u0643", "\u06a9")
+        .strip()
+    )
+
+
+def _rows_from_search(payload):
+    rows = _unwrap(payload, "instrumentSearch", "instrumentSearchList", "instrument")
+    if isinstance(rows, dict):
+        rows = _unwrap(rows, "instrumentSearch", "instrumentSearchList", "rows")
+    return rows if isinstance(rows, list) else []
 
 
 async def lookup(symbol):
     symbol = _normalize_symbol(symbol)
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-        payload = await get_json(
-            client,
-            f"Instrument/GetInstrumentSearch/{symbol}",
-        )
+        payload = await get_json(client, f"Instrument/GetInstrumentSearch/{symbol}")
 
     rows = _rows_from_search(payload)
     if not rows:
         raise TSETMCError(f"نماد {symbol} در پاسخ جست‌وجوی TSETMC پیدا نشد")
 
-    # Never silently select the first search result: that can return another security.
     match = next(
         (
             row for row in rows
@@ -88,9 +102,7 @@ async def lookup(symbol):
         None,
     )
     if match is None:
-        raise TSETMCError(
-            f"نتیجه دقیق برای نماد {symbol} پیدا نشد؛ برای جلوگیری از گزارش نماد اشتباه، دریافت متوقف شد"
-        )
+        raise TSETMCError(f"نتیجه دقیق برای نماد {symbol} پیدا نشد")
 
     code = match.get("insCode") or match.get("instrumentCode")
     if not code:
@@ -98,22 +110,17 @@ async def lookup(symbol):
     return {
         "insCode": str(code),
         "name": match.get("lVal30") or match.get("lVal18AFC") or symbol,
+        "flow": match.get("flow"),
+        "raw": match,
     }
 
 
 def _daily_rows(payload):
-    if isinstance(payload, list):
-        return payload
-    if isinstance(payload, dict):
-        for key in ("closingPriceDaily", "ClosingPriceDaily", "closingPriceDailyList"):
-            rows = payload.get(key)
-            if isinstance(rows, list):
-                return rows
-    return []
+    rows = _unwrap(payload, "closingPriceDaily", "ClosingPriceDaily", "closingPriceDailyList")
+    return rows if isinstance(rows, list) else []
 
 
 def _latest_daily_row(rows):
-    # TSETMC responses are not assumed to be chronologically ordered.
     dated = []
     for row in rows:
         if not isinstance(row, dict):
@@ -123,45 +130,150 @@ def _latest_daily_row(rows):
             dated.append((int(raw_date), row))
         except (TypeError, ValueError):
             continue
-    if dated:
-        return max(dated, key=lambda item: item[0])[1]
-    return rows[-1]
+    return max(dated, key=lambda item: item[0])[1] if dated else rows[-1]
+
+
+def _number(row, *keys):
+    for key in keys:
+        value = row.get(key) if isinstance(row, dict) else None
+        try:
+            if value not in (None, ""):
+                return float(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+async def _daily_history(ins_code, count=20):
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        payload = await get_json(
+            client,
+            f"ClosingPrice/GetClosingPriceDailyList/{ins_code}/{count}",
+        )
+    rows = _daily_rows(payload)
+    if not rows:
+        # Some instruments only respond to the single-day endpoint.
+        today = datetime.now().strftime("%Y%m%d")
+        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+            payload = await get_json(
+                client,
+                f"ClosingPrice/GetClosingPriceDaily/{ins_code}/{today}",
+            )
+        one = _unwrap(payload, "closingPriceDaily")
+        if isinstance(one, dict):
+            rows = [one]
+    rows = [r for r in rows if isinstance(r, dict)]
+    rows.sort(key=lambda r: int(r.get("dEven") or 0))
+    return rows[-count:]
+
+
+async def _client_type(ins_code):
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        payload = await get_json(client, f"ClientType/GetClientType/{ins_code}/1/0")
+    data = _unwrap(payload, "clientType")
+    if isinstance(data, list):
+        data = data[-1] if data else {}
+    return data if isinstance(data, dict) else {}
+
+
+async def _instrument_info(ins_code):
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        payload = await get_json(client, f"Instrument/GetInstrumentInfo/{ins_code}")
+    data = _unwrap(payload, "instrumentInfo")
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _share_count(info):
+    candidates = [info]
+    for key in ("instrument", "instrumentInfo", "instrumentIdentity"):
+        if isinstance(info.get(key), dict):
+            candidates.append(info[key])
+    for item in candidates:
+        for key in ("zTitad", "totalShares", "numberOfShares", "shareCount"):
+            value = _number(item, key)
+            if value and value > 0:
+                return int(value)
+    return None
+
+
+def _money_flow(client_type):
+    buy = _number(client_type, "buy_I_Value")
+    sell = _number(client_type, "sell_I_Value")
+    if buy is None or sell is None:
+        # Values are not inferred from volume; no fake money-flow estimate.
+        return None
+    # TSETMC reports monetary values in rial; user-facing reports use toman.
+    return (buy - sell) / 10
+
+
+async def _tal_available(symbol, base_flow=None):
+    # TAL is represented as a separate instrument with suffix 4.
+    try:
+        tal = await lookup(f"{symbol}4")
+        if base_flow is not None and tal.get("flow") is not None:
+            if str(tal["flow"]) != str(base_flow):
+                return None
+        return tal
+    except TSETMCError:
+        return None
 
 
 async def get_symbol_data(symbol):
     try:
         instrument = await lookup(symbol)
-        async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-            payload = await get_json(
-                client,
-                f"ClosingPrice/GetClosingPriceDaily/{instrument['insCode']}/0",
-            )
-
-        rows = _daily_rows(payload)
+        rows, client_type, info = await asyncio.gather(
+            _daily_history(instrument["insCode"], 20),
+            _client_type(instrument["insCode"]),
+            _instrument_info(instrument["insCode"]),
+        )
         if not rows:
-            raise TSETMCError("فهرست قیمت‌های روزانه TSETMC خالی است")
+            raise TSETMCError("تاریخچه قیمت روزانه خالی است")
 
         last = _latest_daily_row(rows)
-        if not isinstance(last, dict):
-            raise TSETMCError("ساختار آخرین رکورد قیمت معتبر نیست")
-
-        price = last.get("pClosing") or last.get("priceYesterday") or last.get("priceFirst")
-        try:
-            price = int(price)
-        except (TypeError, ValueError):
-            price = None
+        price = _number(last, "pClosing", "priceYesterday", "priceFirst")
         if not price or price <= 0:
             raise TSETMCError("قیمت پایانی معتبر در پاسخ TSETMC وجود ندارد")
 
+        lows = [_number(row, "priceMin", "pClosing") for row in rows]
+        highs = [_number(row, "priceMax", "pClosing") for row in rows]
+        lows = [v for v in lows if v and v > 0]
+        highs = [v for v in highs if v and v > 0]
+        support = min(lows) if len(rows) >= 5 and lows else None
+        resistance = max(highs) if len(rows) >= 5 and highs else None
+        previous = _number(last, "priceYesterday")
+        change_pct = ((price / previous) - 1) * 100 if previous else None
+
+        if support and price <= support * 1.03:
+            technical = "نزدیک حمایت"
+        elif resistance and price > resistance:
+            technical = "شکست مقاومت"
+        elif support and price > support and previous and price < previous:
+            technical = "پولبک/اصلاح بالای حمایت"
+        elif support and price > support:
+            technical = "بالای حمایت"
+        else:
+            technical = "داده کافی نیست"
+
+        tal = await _tal_available(symbol, instrument.get("flow"))
         data = {
             "symbol": symbol,
             "insCode": instrument["insCode"],
             "name": instrument["name"],
-            "price": price,
+            "flow": instrument.get("flow"),
+            "price": int(price),
+            "change_pct": change_pct,
+            "support_20": int(support) if support else None,
+            "resistance_20": int(resistance) if resistance else None,
+            "technical": technical,
+            "money_flow_toman": _money_flow(client_type),
+            "shares_outstanding": _share_count(info),
+            "tal_available": bool(tal),
+            "tal_insCode": tal.get("insCode") if tal else None,
             "source": "TSETMC",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "daily_rows": len(rows),
-            "raw_last": last,
         }
         save_cached(symbol, data)
         return {**data, "stale": False}
@@ -173,3 +285,118 @@ async def get_symbol_data(symbol):
         if isinstance(exc, TSETMCError):
             raise
         raise TSETMCError(str(exc)) from exc
+
+
+def _market_rows(payload):
+    rows = _unwrap(payload, "marketwatch", "marketWatch", "marketWatchData")
+    return rows if isinstance(rows, list) else []
+
+
+def _market_item(item):
+    if not isinstance(item, dict):
+        return None
+    instrument = item.get("instrument") if isinstance(item.get("instrument"), dict) else item
+    quote = item.get("closingPriceInfo") if isinstance(item.get("closingPriceInfo"), dict) else item
+    symbol = _normalize_symbol(
+        instrument.get("lVal18AFC") or instrument.get("symbol") or item.get("lVal18AFC")
+    )
+    code = instrument.get("insCode") or item.get("insCode")
+    flow = instrument.get("flow", item.get("flow"))
+    price = _number(quote, "pClosing", "pc", "price")
+    change = _number(quote, "priceChange", "change")
+    yesterday = _number(quote, "priceYesterday", "py")
+    if change is None and price and yesterday:
+        change = price - yesterday
+    change_pct = (change / yesterday * 100) if change is not None and yesterday else None
+    return {
+        "symbol": symbol,
+        "insCode": str(code) if code else None,
+        "flow": flow,
+        "price": price,
+        "change_pct": change_pct,
+        "raw": item,
+    } if symbol and code else None
+
+
+async def scan_market(limit_per_market=100):
+    """Scan Bourse, Farabourse and base market separately; fail closed on unknown flow."""
+    results = {}
+    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
+        payload = await get_json(
+            client,
+            "ClosingPrice/GetMarketWatch",
+            params={
+                "market": 0,
+                "industrialGroup": "",
+                "paperTypes[0]": 1,
+                "paperTypes[1]": 2,
+                "paperTypes[2]": 3,
+                "paperTypes[3]": 4,
+                "paperTypes[4]": 5,
+                "paperTypes[5]": 6,
+                "paperTypes[6]": 7,
+                "paperTypes[7]": 8,
+                "paperTypes[8]": 9,
+                "showTraded": "false",
+                "withBestLimits": "false",
+                "hEven": 0,
+                "RefID": 0,
+            },
+        )
+
+    rows = [_market_item(row) for row in _market_rows(payload)]
+    rows = [row for row in rows if row]
+    for market_name, flow_code in MARKETS.items():
+        market_rows = [
+            row for row in rows
+            if str(row.get("flow")) == str(flow_code)
+        ][:limit_per_market]
+        if not market_rows:
+            results[market_name] = {
+                "checked": 0,
+                "signals": [],
+                "warning": "فید بازار نماد قابل انتساب به این بخش برنگرداند؛ نتیجه صفر به معنی نبود نماد نیست.",
+            }
+            continue
+
+        candidates = [
+            row for row in market_rows
+            if row.get("change_pct") is not None and row["change_pct"] < 0
+        ]
+        signals = []
+        semaphore = asyncio.Semaphore(4)
+
+        async def analyze(row):
+            async with semaphore:
+                try:
+                    data = await get_symbol_data(row["symbol"])
+                    if data.get("stale"):
+                        return None
+                    money = data.get("money_flow_toman")
+                    if money is None or money <= 0:
+                        return None
+                    if data.get("technical") not in {
+                        "نزدیک حمایت", "پولبک/اصلاح بالای حمایت", "شکست مقاومت"
+                    }:
+                        return None
+                    return {
+                        "symbol": row["symbol"],
+                        "price": data.get("price"),
+                        "change_pct": data.get("change_pct"),
+                        "money_flow_toman": money,
+                        "technical": data.get("technical"),
+                        "support_20": data.get("support_20"),
+                        "resistance_20": data.get("resistance_20"),
+                    }
+                except TSETMCError:
+                    return None
+
+        analyzed = await asyncio.gather(*(analyze(row) for row in candidates))
+        signals = [item for item in analyzed if item]
+        results[market_name] = {
+            "checked": len(market_rows),
+            "negative_candidates": len(candidates),
+            "signals": signals,
+            "warning": None,
+        }
+    return results
