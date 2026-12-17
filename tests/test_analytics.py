@@ -28,7 +28,7 @@ class AnalyticsTests(unittest.TestCase):
     def test_market_watch_flat_row(self):
         row = {
             "insCode": "123",
-            "lVal18AFC": "فولاد",
+            "lva": "فولاد",
             "flow": 1,
             "pClosing": 980,
             "priceYesterday": 1000,
