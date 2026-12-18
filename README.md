@@ -19,22 +19,37 @@
 3. متغیرهای محیطی `BOT_TOKEN`، `AUTHORIZED_USER_IDS` و `DATA_DIR` را تنظیم کنید.
 4. اجرا: `python main.py`
 
-## اجرا روی هاست cPanel/Passenger با Webhook
-این مخزن اکنون شامل `passenger_wsgi.py` برای دریافت webhook تلگرام از طریق Passenger است.
+## اجرا روی PythonHost با BotCTL (Polling)
 
-1. در cPanel یک Python App با Python 3.11 یا جدیدتر بسازید و Application startup file را `passenger_wsgi.py` و Application entry point را `application` قرار دهید.
-2. فایل‌های مخزن را در Application root قرار دهید و وابستگی‌های `requirements.txt` را در virtualenv همان برنامه نصب کنید.
-3. این متغیرها را در تنظیمات Python App تعریف کنید:
-   - `BOT_TOKEN`: توکن ربات
-   - `AUTHORIZED_USER_IDS`: شناسه عددی مالک
-   - `DATA_DIR`: مسیر مطلق و قابل‌نوشتن برای فایل‌های داده، خارج از پوشه‌ای که با هر استقرار پاک می‌شود
-   - `WEBHOOK_URL`: نشانی کامل HTTPS برنامه به‌همراه مسیر webhook؛ برای نمونه `https://YOUR-DOMAIN/YOUR-APP/telegram`
-   - `WEBHOOK_PATH`: مسیر webhook در برنامه، پیش‌فرض `/telegram`
-   - `WEBHOOK_SECRET`: رشته تصادفی محرمانه حداقل ۱۶ کاراکتری
-4. برنامه را از cPanel Restart کنید. در شروع برنامه، آدرس webhook از طریق Bot API ثبت می‌شود.
-5. برای بررسی سلامت، نشانی پایه برنامه را باز کنید؛ پاسخ متنی SmartTrade Iran V2 باید نمایش داده شود. سپس در تلگرام `/status` را ارسال کنید.
+برای ربات تلگرام، از BotCTL برای مدیریت پردازش دائمی استفاده کنید؛ اجرای ربات داخل Passenger و Thread پس‌زمینه روش اصلی این نسخه نیست.
 
-**مهم:** مقدار `WEBHOOK_URL` باید دقیقاً با نشانی عمومی و مسیر قابل‌دسترسی Passenger مطابقت داشته باشد. اگر میزبان اجرای دائمی threadهای پس‌زمینه را محدود کند یا چند worker مستقل اجرا کند، این روش ممکن است پایدار نباشد؛ قبل از اتکا، پایداری آن باید با پیام واقعی تلگرام و لاگ Passenger آزمایش شود. این کد به‌تنهایی استقرار یا دسترسی به cPanel را انجام نمی‌دهد.
+1. فایل‌های پروژه را در مسیر خارج از `public_html` قرار دهید.
+2. در ریشه پروژه، فایل خصوصی `.env` بسازید و این متغیرها را در آن قرار دهید:
+   - `BOT_TOKEN`
+   - `AUTHORIZED_USER_IDS`
+   - `DATA_DIR` (مثلاً مسیر مطلق و قابل‌نوشتن `/home/USERNAME/SmartTradeIranV2/.data`)
+3. دسترسی فایل `.env` را محدود کنید و هرگز آن را در GitHub قرار ندهید.
+4. در Terminal، ربات را با Python محیط مجازی همان پروژه به BotCTL معرفی کنید. نمونه زیر را با نام کاربری و مسیر واقعی حساب جایگزین کنید:
+
+```bash
+botctl add smarttrade '/home/USERNAME/virtualenv/SmartTradeIranV2/3.12/bin/python main.py' --workdir /home/USERNAME/SmartTradeIranV2
+```
+
+5. سپس وضعیت، اجرا، لاگ و راه‌اندازی خودکار را بررسی کنید:
+
+```bash
+botctl list
+botctl start smarttrade
+botctl status smarttrade
+botctl logs smarttrade -n 100
+botctl enable smarttrade
+```
+
+6. پس از اجرای BotCTL، در تلگرام `/start` و سپس `/status` را آزمایش کنید.
+
+این روش از Polling استفاده می‌کند و به دامنه یا Webhook نیاز ندارد. نسخهٔ `main.py` پیش از شروع Polling، Webhook قبلی را بدون حذف پیام‌های در صف پاک می‌کند. فقط یک پردازش باید با توکن ربات Polling کند.
+
+اگر فرمان `botctl` در Terminal شناخته نشد، یعنی این ابزار برای سرویس فعلی فعال نیست؛ پیش از هرگونه خرید یا ارتقا، از پشتیبانی PythonHost بخواهید فعال بودن BotCTL را برای سرویس موجود بررسی کند.
 
 ## فرمان‌ها
 - `/start` نمایش راهنمای فرمان‌ها
