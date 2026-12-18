@@ -10,7 +10,7 @@ from storage import add_symbol, get_portfolio, remove_symbol
 from tsetmc import TSETMCError, get_symbol_data, scan_market
 from tsetmc_diagnostics import diagnose_tsetmc
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("smarttrade")
 
@@ -185,6 +185,12 @@ async def scan(update, context):
         await update.message.reply_text("اسکن با خطای داخلی روبه‌رو شد؛ جزئیات در گزارش اجرای میزبان ثبت شد.")
 
 
+async def prepare_polling(app):
+    # Remove any previous webhook before starting getUpdates polling.
+    # Preserve pending updates so commands sent during a restart are not discarded.
+    await app.bot.delete_webhook(drop_pending_updates=False)
+
+
 def main():
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
@@ -194,7 +200,7 @@ def main():
             "AUTHORIZED_USER_IDS تنظیم نشده؛ اجرای بدون محدودیت مالک مجاز نیست"
         )
 
-    app = Application.builder().token(token).build()
+    app = Application.builder().token(token).post_init(prepare_polling).build()
     handlers = [
         ("start", start),
         ("status", status),
