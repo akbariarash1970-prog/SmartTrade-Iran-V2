@@ -28,6 +28,11 @@ def authorized(update):
 
 
 async def guard(update):
+    # This bot is personal: never expose portfolio or market data in groups.
+    if not update.effective_chat or update.effective_chat.type != "private":
+        if update.message:
+            await update.message.reply_text("این ربات فقط در گفت‌وگوی خصوصی قابل استفاده است.")
+        return False
     if not authorized(update):
         if update.message:
             await update.message.reply_text("دسترسی مجاز نیست.")
