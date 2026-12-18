@@ -375,38 +375,59 @@ async def get_symbol_data(symbol):
 
 def _market_rows(payload):
     rows = _unwrap(payload, "marketwatch", "marketWatch", "marketWatchData")
+    if isinstance(rows, dict):
+        rows = _unwrap(rows, "marketwatch", "marketWatch", "rows", "data")
     return rows if isinstance(rows, list) else []
 
 
 def _market_item(item):
+    """Normalize one TSETMC market-watch row without guessing missing fields."""
     if not isinstance(item, dict):
         return None
+
     instrument = item.get("instrument") if isinstance(item.get("instrument"), dict) else item
     quote = item.get("closingPriceInfo") if isinstance(item.get("closingPriceInfo"), dict) else item
+
     symbol = _normalize_symbol(
-        instrument.get("lVal18AFC") or instrument.get("lva") or instrument.get("symbol") or item.get("lVal18AFC") or item.get("lva")
+        instrument.get("lVal18AFC") or instrument.get("lva")
+        or instrument.get("symbol") or item.get("lVal18AFC") or item.get("lva")
     )
     code = instrument.get("insCode") or item.get("insCode")
-    flow = instrument.get("flow", item.get("flow"))
-    price = _number(quote, "pDrCotVal", "pl", "pClosing", "pc", "price")
-    change = _number(quote, "priceChange", "change")
+    flow = instrument.get("flow")
+    if flow is None:
+        flow = item.get("flow")
+
+    # Prefer closing price for daily percentage; last-trade price is a fallback.
+    closing = _number(quote, "pClosing", "pc", "closingPrice")
+    last_trade = _number(quote, "pDrCotVal", "pl", "price")
+    price = closing or last_trade
     yesterday = _number(quote, "priceYesterday", "py")
-    if change is None and price and yesterday:
-        change = price - yesterday
-    change_pct = (change / yesterday * 100) if change is not None and yesterday else None
+    pct = None
+    if closing is not None and yesterday and yesterday > 0:
+        pct = (closing / yesterday - 1) * 100
+    else:
+        explicit_pct = _number(quote, "changePercent", "change_pct", "percentChange")
+        if explicit_pct is not None:
+            pct = explicit_pct
+        else:
+            change = _number(quote, "priceChange", "change")
+            if change is not None and yesterday and yesterday > 0:
+                pct = change / yesterday * 100
+
+    if not symbol or not code:
+        return None
     return {
         "symbol": symbol,
-        "insCode": str(code) if code else None,
+        "insCode": str(code),
         "flow": flow,
         "price": price,
-        "change_pct": change_pct,
+        "change_pct": pct,
         "raw": item,
-    } if symbol and code else None
-
+    }
 
 async def scan_market(limit_per_market=100):
-    """Scan Bourse, Farabourse and base market separately; fail closed on unknown flow."""
-    results = {}
+    """Scan each known TSETMC flow separately; unknown flows are never mislabelled."""
+    limit_per_market = max(1, min(int(limit_per_market), 500))
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
         payload = await get_json(
             client,
@@ -432,30 +453,39 @@ async def scan_market(limit_per_market=100):
 
     rows = [_market_item(row) for row in _market_rows(payload)]
     rows = [row for row in rows if row]
+    flow_counts = {}
+    for row in rows:
+        key = str(row.get("flow"))
+        flow_counts[key] = flow_counts.get(key, 0) + 1
+
+    results = {}
     for market_name, flow_code in MARKETS.items():
-        market_rows = [
-            row for row in rows
-            if str(row.get("flow")) == str(flow_code)
+        # Keep the complete market population for candidate filtering first;
+        # only the final per-market workload is capped at limit_per_market.
+        market_rows = [row for row in rows if str(row.get("flow")) == str(flow_code)]
+        negative = [
+            row for row in market_rows
+            if row.get("change_pct") is not None and row["change_pct"] < 0
         ][:limit_per_market]
+
         if not market_rows:
             results[market_name] = {
-                "checked": 0,
-                "signals": [],
-                "warning": "فید بازار نماد قابل انتساب به این بخش برنگرداند؛ نتیجه صفر به معنی نبود نماد نیست.",
+                "checked": 0, "negative_candidates": 0, "signals": [],
+                "warning": (
+                    "هیچ نمادی با کد بازار مورد انتظار در فید دیده نشد؛ "
+                    f"کدهای دریافتی: {flow_counts or 'نامشخص'}. صفر به معنی نبود نماد نیست."
+                ),
             }
             continue
 
-        candidates = [
-            row for row in market_rows
-            if row.get("change_pct") is not None and row["change_pct"] < 0
-        ]
-        signals = []
         semaphore = asyncio.Semaphore(4)
 
         async def analyze(row):
             async with semaphore:
                 try:
                     data = await get_symbol_data(row["symbol"])
+                    # Cached quotes are useful for portfolio reports, but must
+                    # never generate a fresh market signal.
                     if data.get("stale"):
                         return None
                     money = data.get("money_flow_toman")
@@ -467,7 +497,7 @@ async def scan_market(limit_per_market=100):
                         return None
                     return {
                         "symbol": row["symbol"],
-                        "price": data.get("price"),
+                        "price": data.get("price") or row.get("price"),
                         "change_pct": row.get("change_pct"),
                         "money_flow_toman": money,
                         "technical": data.get("technical"),
@@ -477,12 +507,11 @@ async def scan_market(limit_per_market=100):
                 except TSETMCError:
                     return None
 
-        analyzed = await asyncio.gather(*(analyze(row) for row in candidates))
-        signals = [item for item in analyzed if item]
+        analyzed = await asyncio.gather(*(analyze(row) for row in negative))
         results[market_name] = {
             "checked": len(market_rows),
-            "negative_candidates": len(candidates),
-            "signals": signals,
+            "negative_candidates": len(negative),
+            "signals": [item for item in analyzed if item],
             "warning": None,
         }
     return results
