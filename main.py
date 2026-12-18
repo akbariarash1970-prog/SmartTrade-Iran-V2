@@ -210,7 +210,16 @@ def main():
             "AUTHORIZED_USER_IDS تنظیم نشده؛ اجرای بدون محدودیت مالک مجاز نیست"
         )
 
-    app = Application.builder().token(token).post_init(prepare_polling).build()
+    messenger = os.getenv("MESSENGER", "bale").strip().lower()
+    builder = Application.builder().token(token)
+    if messenger == "bale":
+        # Bale Bot API base URLs; validate all used methods against a real bot.
+        builder = builder.base_url("https://tapi.bale.ai/bot")
+        builder = builder.base_file_url("https://tapi.bale.ai/file/bot")
+    elif messenger != "telegram":
+        raise RuntimeError("MESSENGER must be 'bale' or 'telegram'")
+
+    app = builder.post_init(prepare_polling).build()
     handlers = [
         ("start", start),
         ("status", status),
@@ -224,7 +233,7 @@ def main():
     for command, handler in handlers:
         app.add_handler(CommandHandler(command, handler))
 
-    log.info("SmartTrade Iran V2 starting; automatic reports disabled")
+    log.info("SmartTrade Iran V2 starting on %s; automatic reports disabled", messenger)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
