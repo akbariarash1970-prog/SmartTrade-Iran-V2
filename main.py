@@ -35,6 +35,14 @@ async def guard(update):
     return True
 
 
+async def myid(update, context):
+    # Safe onboarding helper: reveals only the sender's own platform user ID.
+    if update.effective_user and update.message:
+        await update.message.reply_text(
+            f"شناسه کاربری شما: {update.effective_user.id}"
+        )
+
+
 async def start(update, context):
     if await guard(update):
         await update.message.reply_text(
@@ -191,6 +199,7 @@ async def prepare_polling(app):
     await app.bot.delete_webhook(drop_pending_updates=False)
     await app.bot.set_my_commands([
         BotCommand("start", "شروع و راهنمای ربات"),
+        BotCommand("myid", "نمایش شناسه کاربری برای تنظیم دسترسی خصوصی"),
         BotCommand("status", "وضعیت اتصال ربات"),
         BotCommand("add", "افزودن نماد به پرتفوی"),
         BotCommand("remove", "حذف نماد از پرتفوی"),
@@ -221,6 +230,7 @@ def main():
 
     app = builder.post_init(prepare_polling).build()
     handlers = [
+        ("myid", myid),
         ("start", start),
         ("status", status),
         ("tsetmc_test", tsetmc_test),
