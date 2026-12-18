@@ -10,10 +10,9 @@ import json
 import logging
 import os
 import threading
-from wsgiref.util import setup_testing_defaults
 
 from telegram import Update
-from telegram.ext import Application
+from telegram.ext import Application, CommandHandler
 
 from main import (
     add,
@@ -36,12 +35,14 @@ WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 WEBHOOK_PATH = os.getenv("WEBHOOK_PATH", "/telegram").strip() or "/telegram"
 if not WEBHOOK_PATH.startswith("/"):
     WEBHOOK_PATH = "/" + WEBHOOK_PATH
+WEBHOOK_PATH = WEBHOOK_PATH.rstrip("/") or "/telegram"
 
 _application = None
 _loop = None
 _ready = threading.Event()
 _start_error = None
 _start_lock = threading.Lock()
+_start_thread = None
 
 
 def _build_application():
@@ -65,7 +66,6 @@ def _build_application():
         ("symbol", symbol),
         ("scan", scan),
     ):
-        from telegram.ext import CommandHandler
         app.add_handler(CommandHandler(command, handler))
     return app
 
@@ -87,27 +87,39 @@ async def _initialize():
 
 def _loop_worker():
     global _loop, _start_error
+    loop = asyncio.new_event_loop()
+    _loop = loop
+    asyncio.set_event_loop(loop)
     try:
-        _loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(_loop)
-        _loop.run_until_complete(_initialize())
+        loop.run_until_complete(_initialize())
         _ready.set()
-        _loop.run_forever()
+        loop.run_forever()
     except Exception as exc:
         _start_error = exc
         log.exception("Passenger webhook startup failed")
         _ready.set()
+    finally:
+        if _application is not None and _application.running:
+            try:
+                loop.run_until_complete(_application.stop())
+                loop.run_until_complete(_application.shutdown())
+            except Exception:
+                log.exception("Error while shutting down Telegram application")
+        if not loop.is_closed():
+            loop.close()
 
 
 def _ensure_started():
+    global _start_thread
     with _start_lock:
-        if not _ready.is_set() and (_loop is None or not _loop.is_running()):
-            thread = threading.Thread(
+        if _start_thread is None:
+            _start_thread = threading.Thread(
                 target=_loop_worker,
                 name="smarttrade-telegram",
                 daemon=True,
             )
-            thread.start()
+            _start_thread.start()
+
     if not _ready.wait(timeout=25):
         raise RuntimeError("Telegram application startup timed out")
     if _start_error:
@@ -116,38 +128,45 @@ def _ensure_started():
         raise RuntimeError("Telegram application is not running")
 
 
+def _response(start_response, status, body):
+    payload = body.encode("utf-8")
+    start_response(
+        status,
+        [
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Content-Length", str(len(payload))),
+            ("Cache-Control", "no-store"),
+        ],
+    )
+    return [payload]
+
+
 def application(environ, start_response):
-    setup_testing_defaults(environ)
     method = environ.get("REQUEST_METHOD", "GET").upper()
     path = environ.get("PATH_INFO", "/").rstrip("/") or "/"
 
+    # A normal browser GET must initialize the Telegram application and
+    # register the webhook. Otherwise Telegram has no reason to POST updates.
     if method == "GET" and path != WEBHOOK_PATH:
-        body = b"SmartTrade Iran V2 is running"
-        start_response("200 OK", [("Content-Type", "text/plain; charset=utf-8"),
-                                  ("Content-Length", str(len(body)))])
-        return [body]
+        try:
+            _ensure_started()
+            return _response(start_response, "200 OK", "SmartTrade Iran V2 is running")
+        except Exception:
+            log.exception("Health check could not start Telegram application")
+            return _response(start_response, "503 Service Unavailable", "Telegram runtime unavailable")
 
     if method != "POST" or path != WEBHOOK_PATH:
-        body = b"Not found"
-        start_response("404 Not Found", [("Content-Type", "text/plain"),
-                                         ("Content-Length", str(len(body)))])
-        return [body]
+        return _response(start_response, "404 Not Found", "Not found")
 
     try:
         _ensure_started()
         supplied = environ.get("HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN", "")
         if not hmac.compare_digest(supplied, WEBHOOK_SECRET):
-            body = b"Forbidden"
-            start_response("403 Forbidden", [("Content-Type", "text/plain"),
-                                             ("Content-Length", str(len(body)))])
-            return [body]
+            return _response(start_response, "403 Forbidden", "Forbidden")
 
         length = int(environ.get("CONTENT_LENGTH") or "0")
         if length <= 0 or length > 1024 * 1024:
-            body = b"Invalid payload size"
-            start_response("400 Bad Request", [("Content-Type", "text/plain"),
-                                               ("Content-Length", str(len(body)))])
-            return [body]
+            return _response(start_response, "400 Bad Request", "Invalid payload size")
         raw = environ["wsgi.input"].read(length)
         payload = json.loads(raw.decode("utf-8"))
         update = Update.de_json(payload, _application.bot)
@@ -155,14 +174,7 @@ def application(environ, start_response):
             _application.update_queue.put(update), _loop
         )
         future.result(timeout=5)
-        body = b"OK"
-        start_response("200 OK", [("Content-Type", "text/plain"),
-                                  ("Content-Length", str(len(body)))])
-        return [body]
+        return _response(start_response, "200 OK", "OK")
     except Exception:
         log.exception("Webhook request failed")
-        body = b"Webhook error"
-        start_response("500 Internal Server Error",
-                       [("Content-Type", "text/plain"),
-                        ("Content-Length", str(len(body)))])
-        return [body]
+        return _response(start_response, "500 Internal Server Error", "Webhook error")
