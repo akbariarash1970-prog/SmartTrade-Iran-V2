@@ -1,9 +1,4 @@
-"""Passenger WSGI adapter for python-telegram-bot webhook delivery.
-
-Configure BOT_TOKEN, AUTHORIZED_USER_IDS, WEBHOOK_URL and WEBHOOK_SECRET
-in the hosting control panel. WEBHOOK_URL must be the full public HTTPS URL
-ending in the configured WEBHOOK_PATH (default: /telegram).
-"""
+"""Passenger WSGI adapter for python-telegram-bot webhook delivery."""
 import asyncio
 import hmac
 import json
@@ -14,16 +9,7 @@ import threading
 from telegram import Update
 from telegram.ext import Application, CommandHandler
 
-from main import (
-    add,
-    portfolio,
-    remove,
-    scan,
-    start,
-    status,
-    symbol,
-    tsetmc_test,
-)
+from main import add, portfolio, remove, scan, start, status, symbol, tsetmc_test
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("smarttrade.passenger")
@@ -57,14 +43,9 @@ def _build_application():
 
     app = Application.builder().token(BOT_TOKEN).build()
     for command, handler in (
-        ("start", start),
-        ("status", status),
-        ("tsetmc_test", tsetmc_test),
-        ("add", add),
-        ("remove", remove),
-        ("portfolio", portfolio),
-        ("symbol", symbol),
-        ("scan", scan),
+        ("start", start), ("status", status), ("tsetmc_test", tsetmc_test),
+        ("add", add), ("remove", remove), ("portfolio", portfolio),
+        ("symbol", symbol), ("scan", scan),
     ):
         app.add_handler(CommandHandler(command, handler))
     return app
@@ -114,48 +95,44 @@ def _ensure_started():
     with _start_lock:
         if _start_thread is None:
             _start_thread = threading.Thread(
-                target=_loop_worker,
-                name="smarttrade-telegram",
-                daemon=True,
+                target=_loop_worker, name="smarttrade-telegram", daemon=True
             )
             _start_thread.start()
-
     if not _ready.wait(timeout=25):
-        raise RuntimeError("Telegram application startup timed out")
+        raise RuntimeError("Telegram startup timed out")
     if _start_error:
-        raise RuntimeError(f"Telegram application startup failed: {_start_error}")
+        raise RuntimeError(type(_start_error).__name__)
     if _application is None or _loop is None or not _loop.is_running():
-        raise RuntimeError("Telegram application is not running")
+        raise RuntimeError("Telegram event loop is not running")
 
 
 def _response(start_response, status, body):
     payload = body.encode("utf-8")
-    start_response(
-        status,
-        [
-            ("Content-Type", "text/plain; charset=utf-8"),
-            ("Content-Length", str(len(payload))),
-            ("Cache-Control", "no-store"),
-        ],
-    )
+    start_response(status, [
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("Content-Length", str(len(payload))),
+        ("Cache-Control", "no-store"),
+    ])
     return [payload]
 
 
 def application(environ, start_response):
     method = environ.get("REQUEST_METHOD", "GET").upper()
     path = environ.get("PATH_INFO", "/").rstrip("/") or "/"
+    webhook_request = path == WEBHOOK_PATH or path.endswith(WEBHOOK_PATH)
 
-    # A normal browser GET must initialize the Telegram application and
-    # register the webhook. Otherwise Telegram has no reason to POST updates.
-    if method == "GET" and path != WEBHOOK_PATH:
+    if method == "GET" and not webhook_request:
         try:
             _ensure_started()
             return _response(start_response, "200 OK", "SmartTrade Iran V2 is running")
-        except Exception:
+        except Exception as exc:
             log.exception("Health check could not start Telegram application")
-            return _response(start_response, "503 Service Unavailable", "Telegram runtime unavailable")
+            return _response(
+                start_response, "503 Service Unavailable",
+                "Telegram startup failed: " + type(exc).__name__,
+            )
 
-    if method != "POST" or path != WEBHOOK_PATH:
+    if method != "POST" or not webhook_request:
         return _response(start_response, "404 Not Found", "Not found")
 
     try:
@@ -163,16 +140,13 @@ def application(environ, start_response):
         supplied = environ.get("HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN", "")
         if not hmac.compare_digest(supplied, WEBHOOK_SECRET):
             return _response(start_response, "403 Forbidden", "Forbidden")
-
         length = int(environ.get("CONTENT_LENGTH") or "0")
         if length <= 0 or length > 1024 * 1024:
             return _response(start_response, "400 Bad Request", "Invalid payload size")
         raw = environ["wsgi.input"].read(length)
         payload = json.loads(raw.decode("utf-8"))
         update = Update.de_json(payload, _application.bot)
-        future = asyncio.run_coroutine_threadsafe(
-            _application.update_queue.put(update), _loop
-        )
+        future = asyncio.run_coroutine_threadsafe(_application.update_queue.put(update), _loop)
         future.result(timeout=5)
         return _response(start_response, "200 OK", "OK")
     except Exception:
