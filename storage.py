@@ -1,6 +1,6 @@
 import json, os, tempfile
 from pathlib import Path
-DATA_DIR=Path(os.getenv('DATA_DIR','/app/.data'))
+DATA_DIR=Path(os.getenv('DATA_DIR', str(Path(__file__).resolve().parent / '.data')))
 P=DATA_DIR/'portfolios.json'; C=DATA_DIR/'tsetmc_cache.json'
 def read(p,d):
  try:
