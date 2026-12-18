@@ -3,7 +3,7 @@ import os
 from datetime import datetime
 
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import BotCommand, Update
 from telegram.ext import Application, CommandHandler
 
 from storage import add_symbol, get_portfolio, remove_symbol
@@ -189,6 +189,16 @@ async def prepare_polling(app):
     # Remove any previous webhook before starting getUpdates polling.
     # Preserve pending updates so commands sent during a restart are not discarded.
     await app.bot.delete_webhook(drop_pending_updates=False)
+    await app.bot.set_my_commands([
+        BotCommand("start", "شروع و راهنمای ربات"),
+        BotCommand("status", "وضعیت اتصال ربات"),
+        BotCommand("add", "افزودن نماد به پرتفوی"),
+        BotCommand("remove", "حذف نماد از پرتفوی"),
+        BotCommand("portfolio", "گزارش پرتفوی"),
+        BotCommand("symbol", "تحلیل یک نماد"),
+        BotCommand("scan", "اسکن دستی بازار"),
+        BotCommand("tsetmc_test", "آزمایش اتصال TSETMC"),
+    ])
 
 
 def main():
