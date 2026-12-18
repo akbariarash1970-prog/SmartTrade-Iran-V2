@@ -36,11 +36,18 @@ async def guard(update):
 
 
 async def myid(update, context):
-    # Safe onboarding helper: reveals only the sender's own platform user ID.
-    if update.effective_user and update.message:
+    # Onboarding helper: only disclose the sender's ID in a private chat.
+    if (
+        update.effective_user
+        and update.effective_chat
+        and update.effective_chat.type == "private"
+        and update.message
+    ):
         await update.message.reply_text(
             f"شناسه کاربری شما: {update.effective_user.id}"
         )
+    elif update.message:
+        await update.message.reply_text("این فرمان فقط در گفت‌وگوی خصوصی قابل استفاده است.")
 
 
 async def start(update, context):
@@ -194,20 +201,26 @@ async def scan(update, context):
 
 
 async def prepare_polling(app):
-    # Remove any previous webhook before starting getUpdates polling.
-    # Preserve pending updates so commands sent during a restart are not discarded.
+    messenger = os.getenv("MESSENGER", "bale").strip().lower()
+    # Bale's official examples use deleteWebhook before long polling.
     await app.bot.delete_webhook(drop_pending_updates=False)
-    await app.bot.set_my_commands([
-        BotCommand("start", "شروع و راهنمای ربات"),
-        BotCommand("myid", "نمایش شناسه کاربری برای تنظیم دسترسی خصوصی"),
-        BotCommand("status", "وضعیت اتصال ربات"),
-        BotCommand("add", "افزودن نماد به پرتفوی"),
-        BotCommand("remove", "حذف نماد از پرتفوی"),
-        BotCommand("portfolio", "گزارش پرتفوی"),
-        BotCommand("symbol", "تحلیل یک نماد"),
-        BotCommand("scan", "اسکن دستی بازار"),
-        BotCommand("tsetmc_test", "آزمایش اتصال TSETMC"),
-    ])
+
+    # setMyCommands is not consistently documented for Bale. Do not let an
+    # optional command-menu feature prevent the actual polling loop from starting.
+    if messenger == "telegram":
+        await app.bot.set_my_commands([
+            BotCommand("start", "شروع و راهنمای ربات"),
+            BotCommand("myid", "نمایش شناسه کاربری برای تنظیم دسترسی خصوصی"),
+            BotCommand("status", "وضعیت اتصال ربات"),
+            BotCommand("add", "افزودن نماد به پرتفوی"),
+            BotCommand("remove", "حذف نماد از پرتفوی"),
+            BotCommand("portfolio", "گزارش پرتفوی"),
+            BotCommand("symbol", "تحلیل یک نماد"),
+            BotCommand("scan", "اسکن دستی بازار"),
+            BotCommand("tsetmc_test", "آزمایش اتصال TSETMC"),
+        ])
+    else:
+        log.info("Skipping optional setMyCommands for Bale; use /start for command list.")
 
 
 def main():
@@ -244,7 +257,8 @@ def main():
         app.add_handler(CommandHandler(command, handler))
 
     log.info("SmartTrade Iran V2 starting on %s; automatic reports disabled", messenger)
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    # Bale may not accept Telegram's allowed_updates parameter; omit it for compatibility.
+    app.run_polling(allowed_updates=None)
 
 
 if __name__ == "__main__":
